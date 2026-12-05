@@ -1,6 +1,8 @@
 # Comprobador externo del hombre muerto de Q-Node · corre FUERA del PC (GitHub Actions · repo público: minutos gratis).
 # Cada 15 min (minuto impar: el cron de GitHub se retrasa en las horas en punto) lee el buzón de latidos y, si un robot calla
 # más de periodo+gracia o acabó mal, el run FALLA (GitHub manda correo al dueño) y se abre/actualiza una issue asignada.
+# 3-dic-2026: el run falla solo cuando CAMBIA el conjunto de robots en rojo (o una vez al día de recordatorio, o si el aviso no llegó);
+# el rojo crónico se queda en el cuerpo de la incidencia y la incidencia que llega al tope de 2.500 comentarios se rota a una nueva.
 # La plantilla vive en Q-Node (qnode/guardian/vigilante_externo/vigilante.yml) y la publica `hombre_muerto --configurar-externo`.
 name: vigilante
 on:
@@ -34,7 +36,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           QNODE_SIMULAR_MUDO: ${{ inputs.simular_mudo }}
         run: python3 comprobador.py
-      - name: aviso · issue asignada al dueño (abrir, comentar o cerrar)
+      - name: aviso · issue asignada al dueño (abrir, comentar o cerrar · grita solo si cambia el conjunto en rojo · rota al tope de comentarios)
+        id: aviso
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -60,9 +63,16 @@ jobs:
             git push || echo "push rechazado (carrera con otro run): lo reintenta la siguiente vuelta"
             gh api -X PUT "repos/${REPO}/actions/workflows/vigilante.yml/enable" && echo "workflow re-encendido por API (red doble)" || echo "re-encendido por API no disponible"
           fi
-      - name: veredicto · rojo = el run falla y GitHub te escribe
+      - name: veredicto · rojo nuevo o aviso fallido = el run falla y GitHub te escribe
+        # 3-dic-2026 · falla con un cambio del conjunto en rojo (entra o sale un robot), el recordatorio diario o el aviso fallido ·
+        # un rojo IGUAL sale verde (no repite el correo cada 15 min: así no tapa a uno nuevo) y su estado vivo va en la incidencia ·
+        # sin salidas del aviso = falla (por defecto gritar=si y aviso=fallo: sin dato nunca es silencio)
         env:
           VEREDICTO: ${{ steps.censo.outputs.veredicto }}
+          GRITAR: ${{ steps.aviso.outputs.gritar }}
+          AVISO: ${{ steps.aviso.outputs.aviso }}
         run: |
-          echo "veredicto: ${VEREDICTO:-SIN_DATO}"
-          case "${VEREDICTO:-SIN_DATO}" in OK|AVISO) exit 0 ;; *) exit 1 ;; esac
+          echo "veredicto: ${VEREDICTO:-SIN_DATO} · gritar: ${GRITAR:-si} · aviso: ${AVISO:-fallo}"
+          case "${VEREDICTO:-SIN_DATO}" in OK|AVISO) exit 0 ;; esac
+          if [ "${GRITAR:-si}" = "no" ] && [ "${AVISO:-fallo}" = "ok" ]; then echo "rojo SIN CAMBIOS desde el ultimo grito: no se repite el correo (estado vivo en la incidencia)"; exit 0; fi
+          exit 1   # cambio del conjunto en rojo, recordatorio diario o aviso fallido = el run FALLA (correo de GitHub)
